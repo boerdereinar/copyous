@@ -49,6 +49,13 @@ export class JsonDatabase extends MemoryDatabase {
 		}
 
 		const [contents] = await this.file.load_contents_async(null);
+
+		if (contents.length === 0) {
+			this.ext.logger.log('JSON database is empty; initializing a new database');
+			await this.flush();
+			return;
+		}
+
 		const document = JSON.parse(new TextDecoder().decode(contents)) as JsonDatabaseModel;
 
 		for (const entry of document.entries) {
