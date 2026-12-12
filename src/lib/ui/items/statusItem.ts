@@ -8,6 +8,7 @@ import { gettext as _ } from 'resource:///org/gnome/shell/extensions/extension.j
 import type CopyousExtension from '../../../extension.js';
 import { enumParamSpec, registerClass } from '../../common/gjs.js';
 import { Icon, loadIcon } from '../../common/icons.js';
+import { Orientation } from '../../common/settings.js';
 
 export const State = {
 	Empty: 0,
@@ -23,6 +24,7 @@ export type State = (typeof State)[keyof typeof State];
 })
 export class StatusItem extends St.BoxLayout {
 	private _state: State;
+	private _rowHeight = 0;
 
 	private readonly _emptyIcon: Gio.Icon;
 	private readonly _noResultsIcon: Gio.Icon;
@@ -34,8 +36,6 @@ export class StatusItem extends St.BoxLayout {
 			style_class: 'clipboard-item status-item',
 			orientation: Clutter.Orientation.VERTICAL,
 			can_focus: false,
-			width: 300,
-			height: 200,
 			x_align: Clutter.ActorAlign.CENTER,
 			y_align: Clutter.ActorAlign.CENTER,
 			x_expand: true,
@@ -77,6 +77,8 @@ export class StatusItem extends St.BoxLayout {
 
 		// Bind properties
 		ext.settings.connectObject(
+			'changed::clipboard-orientation',
+			this.updateSize.bind(this),
 			'changed::item-width',
 			this.updateSize.bind(this),
 			'changed::item-height',
@@ -109,8 +111,16 @@ export class StatusItem extends St.BoxLayout {
 	}
 
 	private updateSize() {
+		const horizontal = this.ext.settings.get_enum('clipboard-orientation') === Orientation.Horizontal;
 		this.width = this.ext.settings.get_int('item-width');
-		this.height = this.ext.settings.get_int('item-height');
+		this._rowHeight = horizontal ? this.ext.settings.get_int('item-height') : 0;
+		this.queue_relayout();
+	}
+
+	override vfunc_get_preferred_height(forWidth: number): [number, number] {
+		const [minimum, natural] = super.vfunc_get_preferred_height(forWidth);
+		// match the horizontal row height while allowing taller status content
+		return [Math.max(minimum, this._rowHeight), Math.max(natural, this._rowHeight)];
 	}
 
 	override destroy() {
