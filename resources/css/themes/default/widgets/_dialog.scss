@@ -126,11 +126,6 @@
 			.clipboard-item:first-child {
 				margin-top: $base_padding * 2.5;
 			}
-
-			// Fill full height
-			.status-item {
-				height: auto !important;
-			}
 		}
 
 		StScrollBar {
