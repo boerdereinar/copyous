@@ -1,4 +1,5 @@
 import Clutter from 'gi://Clutter';
+import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
 import St from 'gi://St';
 
@@ -24,6 +25,7 @@ export class ClipboardScrollView extends St.ScrollView {
 	private _itemWidth: number = 0;
 	private _itemHeight: number = 0;
 
+	private _contentUpdate = 0;
 	private readonly _scrollContainer: ClipboardScrollContainer;
 
 	constructor(private ext: CopyousExtension) {
@@ -45,6 +47,11 @@ export class ClipboardScrollView extends St.ScrollView {
 
 		this._scrollContainer = new ClipboardScrollContainer(ext);
 		this.set_child(this._scrollContainer);
+		this.connect('destroy', () => {
+			if (this._contentUpdate) GLib.Source.remove(this._contentUpdate);
+		});
+		this.hadjustment.connect('notify::value', () => this.updateItemOpacity());
+		this.vadjustment.connect('notify::value', () => this.updateItemOpacity());
 
 		this.connect('notify::width', this.scrollbarWorkaround.bind(this));
 		this._scrollContainer.connect('notify::width', this.scrollbarWorkaround.bind(this));
@@ -64,6 +71,51 @@ export class ClipboardScrollView extends St.ScrollView {
 		this.updateScrollbar();
 
 		this.bind_property('orientation', this._scrollContainer, 'orientation', GObject.BindingFlags.SYNC_CREATE);
+	}
+
+	override vfunc_allocate(box: Clutter.ActorBox): void {
+		super.vfunc_allocate(box);
+		this.updateItemOpacity();
+	}
+
+	// Keep offscreen items in the layout for scrolling, search and keyboard navigation.
+	private updateItemOpacity(): void {
+		const horizontal = this.orientation === Clutter.Orientation.HORIZONTAL;
+		const adjustment = horizontal ? this.hadjustment : this.vadjustment;
+		const page = adjustment.page_size;
+		if (page <= 0) return;
+
+		// Paint one extra viewport on either side while scrolling.
+		const start = adjustment.value - page;
+		const end = adjustment.value + 2 * page;
+		for (const item of this._scrollContainer.get_children()) {
+			if (!item.visible) continue;
+
+			const box = item.get_allocation_box();
+			const inRange = horizontal ? box.x2 >= start && box.x1 <= end : box.y2 >= start && box.y1 <= end;
+			const opacity = inRange ? 255 : 0;
+			if (item.opacity !== opacity) item.opacity = opacity;
+		}
+
+		// Changing child visibility during allocation would invalidate the layout.
+		if (!this._contentUpdate) {
+			this._contentUpdate = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+				this._contentUpdate = 0;
+				this.updateItemContent();
+				return GLib.SOURCE_REMOVE;
+			});
+		}
+	}
+
+	private updateItemContent(): void {
+		const dynamicHeight =
+			this.orientation === Clutter.Orientation.VERTICAL && this.ext.settings.get_boolean('dynamic-item-height');
+		for (const item of this._scrollContainer.get_children()) {
+			if (!(item instanceof ClipboardItem)) continue;
+			const content = item.get_child();
+			const visible = dynamicHeight || item.opacity !== 0;
+			if (content && content.visible !== visible) content.visible = visible;
+		}
 	}
 
 	get orientation(): Clutter.Orientation {
