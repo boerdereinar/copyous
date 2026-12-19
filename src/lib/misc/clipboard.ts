@@ -66,6 +66,9 @@ const ClipboardManagerSignals = {
 	clipboard: {
 		param_types: [ClipboardEntry.$gtype as GObject.GType<ClipboardEntry>],
 	},
+	recorded: {
+		param_types: [ClipboardEntry.$gtype as GObject.GType<ClipboardEntry>],
+	},
 	text: {
 		param_types: [GObject.TYPE_STRING],
 	},
@@ -93,8 +96,12 @@ export class ClipboardManager extends GObject.Object {
 	private keyboard: Keyboard | undefined;
 	private signalId: number = -1;
 	private pasteSignalId: number = -1;
+	private primaryTimeoutId: number = -1;
 
 	private prevClipboard: [ContentType, string] | null = null;
+	private prevPrimary: [ContentType, string] | null = null;
+	private primarySource: Meta.SelectionSource | null = null;
+	private lastPrimaryEntry: ClipboardEntry | null = null;
 
 	/** Whether the paste target captured when the dialog opened is a terminal. */
 	private savedTerminal: boolean | null = null;
@@ -121,8 +128,12 @@ export class ClipboardManager extends GObject.Object {
 
 		if (this.signalId >= 0) this.selection.disconnect(this.signalId);
 		if (this.pasteSignalId >= 0) GLib.source_remove(this.pasteSignalId);
+		if (this.primaryTimeoutId >= 0) GLib.source_remove(this.primaryTimeoutId);
 		this.signalId = -1;
 		this.pasteSignalId = -1;
+		this.primaryTimeoutId = -1;
+		this.primarySource = null;
+		this.lastPrimaryEntry = null;
 	}
 
 	public copyContent(content: ClipboardContent) {
@@ -135,6 +146,7 @@ export class ClipboardManager extends GObject.Object {
 			this.clipboard.set_text(St.ClipboardType.CLIPBOARD, content.text);
 			if (this.ext.settings.get_boolean('sync-primary')) {
 				this.clipboard.set_text(St.ClipboardType.PRIMARY, content.text);
+				this.prevPrimary = [content.type, checksum];
 			}
 			return;
 		}
@@ -271,10 +283,39 @@ export class ClipboardManager extends GObject.Object {
 		selectionType: Meta.SelectionType,
 		selectionSource: Meta.SelectionSource | null,
 	) {
-		try {
-			if (selectionSource === null) return;
-			if (selectionType !== Meta.SelectionType.SELECTION_CLIPBOARD) return;
+		if (selectionType === Meta.SelectionType.SELECTION_PRIMARY) {
+			if (selectionSource === null) {
+				if (this.primaryTimeoutId >= 0) GLib.source_remove(this.primaryTimeoutId);
+				this.primaryTimeoutId = -1;
+				this.primarySource = null;
+				return;
+			}
 
+			if (!this.ext.settings.get_boolean('record-primary')) return;
+
+			this.primarySource = selectionSource;
+			if (this.primaryTimeoutId >= 0) GLib.source_remove(this.primaryTimeoutId);
+			this.primaryTimeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 300, () => {
+				this.primaryTimeoutId = -1;
+				const source = this.primarySource;
+				this.primarySource = null;
+				if (source && this.ext.settings.get_boolean('record-primary')) {
+					this.saveSelection(source, false).catch((e) => this.ext.logger.error(e));
+				}
+
+				return GLib.SOURCE_REMOVE;
+			});
+			return;
+		}
+
+		if (selectionSource === null) return;
+		if (selectionType !== Meta.SelectionType.SELECTION_CLIPBOARD) return;
+
+		await this.saveSelection(selectionSource, true);
+	}
+
+	private async saveSelection(selectionSource: Meta.SelectionSource, isClipboard: boolean) {
+		try {
 			const mimeTypes = selectionSource.get_mimetypes();
 			const content = await this.getContent(selectionSource, mimeTypes);
 			if (!content) return;
@@ -283,25 +324,46 @@ export class ClipboardManager extends GObject.Object {
 			if (!checksum) return;
 
 			// Check duplicate
-			if (this.prevClipboard) {
-				const [type, prevChecksum] = this.prevClipboard;
+			const prev = isClipboard ? this.prevClipboard : this.prevPrimary;
+			if (prev) {
+				const [type, prevChecksum] = prev;
 				if (type === content.type && prevChecksum === checksum) {
 					return;
 				}
 
 				// Do not update clipboard when clipboard ownership of a copied file is lost
 				// i.e. nautilus is closed
-				if (type === ContentType.File && content.type === ContentType.Text && prevChecksum === checksum) {
+				if (
+					isClipboard &&
+					type === ContentType.File &&
+					content.type === ContentType.Text &&
+					prevChecksum === checksum
+				) {
 					return;
 				}
 			}
 
-			this.prevClipboard = [content.type, checksum];
+			if (isClipboard) this.prevClipboard = [content.type, checksum];
+			else this.prevPrimary = [content.type, checksum];
 
 			// Check if history should be saved after setting the previous clipboard item.
 			// This ensures that content copied in incognito mode is not saved to history
 			// after copying an item after exiting incognito mode.
 			if (!this.shouldSave(mimeTypes)) return;
+
+			// Merge expanding primary selections into the previous entry.
+			if (!isClipboard && content.type === ContentType.Text && this.lastPrimaryEntry) {
+				const previous = this.lastPrimaryEntry;
+				if (
+					!previous.pinned &&
+					!previous.tag &&
+					previous.content.length < content.text.length &&
+					(content.text.startsWith(previous.content) || content.text.endsWith(previous.content))
+				) {
+					this.lastPrimaryEntry = null;
+					await this.tracker.remove(previous);
+				}
+			}
 
 			const res = await this.convertContent(content);
 			if (!res) return;
@@ -309,7 +371,13 @@ export class ClipboardManager extends GObject.Object {
 			const [type, text, metadata] = res;
 			const entry = await this.tracker.insert(type, text, metadata);
 			if (entry) {
-				this.emit('clipboard', entry);
+				if (!isClipboard) {
+					this.lastPrimaryEntry = entry;
+					entry.connect('delete', () => {
+						if (this.lastPrimaryEntry === entry) this.lastPrimaryEntry = null;
+					});
+				}
+				this.emit(isClipboard ? 'clipboard' : 'recorded', entry);
 			}
 		} catch (e) {
 			this.ext.logger.error(e);

@@ -168,6 +168,10 @@
 			<default>false</default>
 			<summary>Also copy clipboard items to the primary clipboard</summary>
 		</key>
+		<key name="record-primary" type="b">
+			<default>false</default>
+			<summary>Also add items from the primary clipboard to the clipboard history</summary>
+		</key>
 		<key name="update-date-on-copy" type="b">
 			<default>true</default>
 			<summary>Update the copied date of clipboard items when selected from clipboard history</summary>

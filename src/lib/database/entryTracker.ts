@@ -222,6 +222,13 @@ export class ClipboardEntryTracker {
 		return entry;
 	}
 
+	public async remove(entry: ClipboardEntry): Promise<void> {
+		if (!this._entries.has(entry.id)) return;
+
+		await this._database?.delete(entry);
+		this.deleteFromDatabase(entry.id);
+	}
+
 	public checkOldest(): boolean {
 		const M = this.ext.settings.get_int('history-time');
 		if (M === 0) return false;
