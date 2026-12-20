@@ -260,6 +260,9 @@ export class ClipboardScrollContainer extends St.BoxLayout {
 
 		if (focusChild && focusChild.visible) {
 			this.focusChild(focusChild, false);
+		} else if (!hadFocus && query.query && this.orientation === Clutter.Orientation.HORIZONTAL) {
+			this._lastFocus = firstVisible;
+			if (firstVisible) this.scrollToChild(firstVisible, false);
 		} else if (this._lastFocus && this._lastFocus.visible) {
 			this.scrollToChild(this._lastFocus, false);
 		} else if (hadFocus && firstVisible !== null) {

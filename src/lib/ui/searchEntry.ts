@@ -393,6 +393,8 @@ export class SearchEntry extends St.Entry {
 
 		// Connect signals
 		this.connect('notify::text', this.search.bind(this));
+		this.clutter_text.activatable = true;
+		this.clutter_text.connect('activate', () => this.emit('activate'));
 		this.clutter_text.connect('key-press-event', (_text, event: Clutter.Event) => this._keyPressEvent(event));
 	}
 
@@ -569,12 +571,6 @@ export class SearchEntry extends St.Entry {
 		if (this.text.length === 0 && key === Clutter.KEY_BackSpace) {
 			this.tag = null;
 			this.type = null;
-			return Clutter.EVENT_STOP;
-		}
-
-		// Submit: Enter
-		if (key === Clutter.KEY_Return || key === Clutter.KEY_KP_Enter) {
-			this.emit('activate');
 			return Clutter.EVENT_STOP;
 		}
 
