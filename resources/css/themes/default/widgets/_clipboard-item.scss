@@ -34,6 +34,10 @@
 		@include surface_button(active, $style: card);
 	}
 
+	.clipboard-dialog.horizontal .clipboard-scroll-view:searching &:first-child {
+		@include surface_button(focus, $style: card);
+	}
+
 	// Header
 	.clipboard-item-header {
 		spacing: $base_padding;
@@ -267,6 +271,7 @@
 	// Image item and color item without header
 	&.image-item.no-header.no-image-info,
 	&.color-item.no-header {
+		.clipboard-dialog.horizontal .clipboard-scroll-view:searching &:first-child,
 		&:focus {
 			.image-box,
 			.color-box {

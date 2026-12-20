@@ -316,8 +316,20 @@ export class ClipboardDialog extends Clutter.Actor {
 
 		this._header.connect('open-settings', this.openSettings.bind(this));
 		this._header.connect('clear-history', this.confirmClearHistory.bind(this));
-		this._header.searchEntry.connect('search', (_, query: SearchQuery) => this._scrollView.search(query));
-		this._header.searchEntry.connect('activate', () => this._scrollView.activateFirst());
+		const { searchEntry } = this._header;
+		searchEntry.connect('search', (_, query: SearchQuery) => this._scrollView.search(query));
+		searchEntry.connect('activate', () => this._scrollView.activateFirst());
+		searchEntry.connect('captured-event', (_entry, event: Clutter.Event) => this.navigateFromSearch(event));
+
+		// Enter activates the first match while the entry retains keyboard focus.
+		const updateHighlight = () => {
+			if (searchEntry.clutter_text.has_key_focus() && searchEntry.text)
+				this._scrollView.add_style_pseudo_class('searching');
+			else this._scrollView.remove_style_pseudo_class('searching');
+		};
+		searchEntry.clutter_text.connect('key-focus-in', updateHighlight);
+		searchEntry.clutter_text.connect('key-focus-out', updateHighlight);
+		searchEntry.connect('notify::text', updateHighlight);
 
 		this._header.connect('notify::header-visible', () => {
 			if (this._header.headerVisible) {
@@ -731,6 +743,27 @@ export class ClipboardDialog extends Clutter.Actor {
 		this._fitConstraint.y = Math.max(0, y - rect.y - node.get_margin(St.Side.TOP) + 1);
 	}
 
+	// Capture Right before Clutter.Text consumes it at the end of the query.
+	private navigateFromSearch(event: Clutter.Event): boolean {
+		if (event.type() !== Clutter.EventType.KEY_PRESS || this._orientation !== Clutter.Orientation.HORIZONTAL)
+			return Clutter.EVENT_PROPAGATE;
+
+		const key = event.get_key_symbol();
+		if (key !== Clutter.KEY_Right && key !== Clutter.KEY_KP_Right) return Clutter.EVENT_PROPAGATE;
+
+		const { searchEntry } = this._header;
+		const text = searchEntry.clutter_text;
+		const modifiers = event.get_state() & Clutter.ModifierType.MODIFIER_MASK;
+		if (modifiers & ~(Clutter.ModifierType.LOCK_MASK | Clutter.ModifierType.MOD2_MASK))
+			return Clutter.EVENT_PROPAGATE;
+		if (!text.has_key_focus() || !searchEntry.text || text.get_selection()) return Clutter.EVENT_PROPAGATE;
+
+		const cursor = text.get_cursor_position();
+		if (cursor !== -1 && cursor !== text.get_buffer().get_length()) return Clutter.EVENT_PROPAGATE;
+
+		return this._scrollView.selectItem(1);
+	}
+
 	private shouldTriggerSearch(keysym: number) {
 		if (keysym === Clutter.KEY_Multi_key) return true;
 		if (keysym === Clutter.KEY_BackSpace) return true;
@@ -772,9 +805,7 @@ export class ClipboardDialog extends Clutter.Actor {
 			this._header.searchEntry.clutter_text.grab_key_focus();
 			if (VERSION >= 51) {
 				for (const action of this._header.searchEntry.clutter_text.get_actions()) {
-					if (action instanceof Clutter.KeyController) {
-						action.vfunc_handle_event(event);
-					}
+					if (action instanceof Clutter.KeyController && action.vfunc_handle_event(event)) break;
 				}
 				return Clutter.EVENT_STOP;
 			}
@@ -863,7 +894,7 @@ export class ClipboardDialog extends Clutter.Actor {
 			}
 		}
 
-		return super.vfunc_key_press_event(event);
+		return Clutter.EVENT_PROPAGATE;
 	}
 
 	override vfunc_button_press_event(event: Clutter.Event): boolean {
