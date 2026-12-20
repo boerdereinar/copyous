@@ -20,6 +20,7 @@ export const Settings = {
 	ProtectTagged: 'protect-tagged',
 	PasteOnCopy: 'paste-on-copy',
 	SyncPrimary: 'sync-primary',
+	RecordPrimary: 'record-primary',
 	UpdateDateOnCopy: 'update-date-on-copy',
 
 	IndicatorDisplay: 'indicator-display',
@@ -152,6 +153,7 @@ export const SettingsTypes = {
 	[Settings.ProtectTagged]: 'boolean',
 	[Settings.PasteOnCopy]: 'boolean',
 	[Settings.SyncPrimary]: 'boolean',
+	[Settings.RecordPrimary]: 'boolean',
 	[Settings.UpdateDateOnCopy]: 'boolean',
 
 	[Settings.IndicatorDisplay]: 'enum',

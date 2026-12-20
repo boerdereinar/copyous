@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: Copyous\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-06 13:53+0000\n"
+"POT-Creation-Date: 2026-12-20 12:51+0800\n"
 "PO-Revision-Date: 2026-03-26 22:19+0100\n"
 "Last-Translator: Christian Lauinger <christian@lauinger-clan.de>\n"
 "Language-Team: \n"
@@ -1376,10 +1376,18 @@ msgid "Also copy clipboard items to the primary clipboard"
 msgstr "Auch Zwischenablage-Elemente in die primäre Zwischenablage kopieren"
 
 #: src/lib/preferences/general/behaviorSettings.ts:60
+msgid "Record Primary Clipboard"
+msgstr ""
+
+#: src/lib/preferences/general/behaviorSettings.ts:61
+msgid "Also add items from the primary clipboard to the clipboard history"
+msgstr ""
+
+#: src/lib/preferences/general/behaviorSettings.ts:66
 msgid "Update Date on Copy"
 msgstr "Aktualisiere Datum beim Kopieren"
 
-#: src/lib/preferences/general/behaviorSettings.ts:61
+#: src/lib/preferences/general/behaviorSettings.ts:67
 msgid ""
 "Update the copied date of clipboard items when selected from clipboard "
 "history"

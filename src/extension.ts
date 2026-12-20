@@ -157,6 +157,14 @@ export default class CopyousExtension extends Extension {
 				this.notificationManager?.notification(entry);
 				this.soundManager?.playSound();
 			},
+			'recorded',
+			(_: unknown, entry: ClipboardEntry) => {
+				this.clipboardDialog?.addEntry(entry);
+				this.indicator?.showEntry(entry);
+				this.indicator?.animate();
+				this.notificationManager?.notification(entry);
+				this.soundManager?.playSound();
+			},
 			'text',
 			(_: unknown, text: string) => {
 				this.indicator?.showText(text);

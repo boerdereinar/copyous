@@ -56,6 +56,12 @@ export class BehaviorSettings extends Adw.PreferencesGroup {
 		});
 		this.add(syncPrimary);
 
+		const recordPrimary = new Adw.SwitchRow({
+			title: _('Record Primary Clipboard'),
+			subtitle: _('Also add items from the primary clipboard to the clipboard history'),
+		});
+		this.add(recordPrimary);
+
 		const updateDateOnCopy = new Adw.SwitchRow({
 			title: _('Update Date on Copy'),
 			subtitle: _('Update the copied date of clipboard items when selected from clipboard history'),
@@ -71,6 +77,7 @@ export class BehaviorSettings extends Adw.PreferencesGroup {
 		settings.bind('protect-pinned', protectPinned, 'active', Gio.SettingsBindFlags.DEFAULT);
 		settings.bind('protect-tagged', protectTagged, 'active', Gio.SettingsBindFlags.DEFAULT);
 		settings.bind('sync-primary', syncPrimary, 'active', Gio.SettingsBindFlags.DEFAULT);
+		settings.bind('record-primary', recordPrimary, 'active', Gio.SettingsBindFlags.DEFAULT);
 		settings.bind('update-date-on-copy', updateDateOnCopy, 'active', Gio.SettingsBindFlags.DEFAULT);
 	}
 }
