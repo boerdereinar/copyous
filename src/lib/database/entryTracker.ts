@@ -15,6 +15,8 @@ export class ClipboardEntryTracker {
 	private _database: Database | undefined;
 	private _entries: Map<number, ClipboardEntry> = new Map();
 	private _fromDefault: boolean = false;
+	private _initializing: Promise<void> | undefined;
+	private _destroyed: boolean = false;
 
 	constructor(private ext: CopyousExtension) {}
 
@@ -27,11 +29,25 @@ export class ClipboardEntryTracker {
 		return true;
 	}
 
-	async init(): Promise<ClipboardEntry[]> {
+	init(): Promise<ClipboardEntry[]> {
+		const loading = this.load().catch((e) => {
+			// Loading is aborted when the tracker is destroyed
+			if (this._destroyed) return [];
+			throw e;
+		});
+		this._initializing = loading.then(
+			() => {},
+			() => {},
+		);
+		return loading;
+	}
+
+	private async load(): Promise<ClipboardEntry[]> {
 		if (this._database) {
 			await this.clear();
-			await this.destroy();
+			await this.close();
 		}
+		this.throwIfDestroyed();
 
 		const backend: DatabaseBackend = this.ext.settings.get_enum('database-backend');
 		const file = this.getFile();
@@ -86,14 +102,20 @@ export class ClipboardEntryTracker {
 
 		// Fallback to in-memory
 		entries ??= await this.initMemory();
+		this.throwIfDestroyed();
 
 		// Track all entries
 		this.track(...entries);
 
 		// Delete oldest entries
 		await this.deleteOldest();
+		this.throwIfDestroyed();
 
 		return entries;
+	}
+
+	private throwIfDestroyed(): void {
+		if (this._destroyed) throw new Error('Clipboard entry tracker is destroyed');
 	}
 
 	private getFile(): Gio.File {
@@ -126,6 +148,7 @@ export class ClipboardEntryTracker {
 		try {
 			gda = (await import('gi://Gda')).default;
 		} catch {
+			this.throwIfDestroyed();
 			this.ext.logger.error(`Failed to load Gda`);
 
 			if (showError && !this.ext.settings.get_boolean('disable-gda-warning')) {
@@ -137,13 +160,16 @@ export class ClipboardEntryTracker {
 			}
 			return null;
 		}
+		this.throwIfDestroyed();
 
 		try {
 			this.ext.logger.log(`Using ${file === null ? 'in-memory ' : ''}Gda ${gda.__version__} database`);
 			this._database = new GdaDatabase(this.ext, gda, file);
 			await this._database.init();
+			this.throwIfDestroyed();
 			return await this._database.entries();
 		} catch (e) {
+			this.throwIfDestroyed();
 			this.ext.logger.error('Failed to load Gda');
 			this.ext.notificationManager?.warning(_('Failed to load Gda'), _('Clipboard history will be disabled'));
 
@@ -160,6 +186,9 @@ export class ClipboardEntryTracker {
 			await this._database.init();
 			return await this._database.entries();
 		} catch (e) {
+			// Do not let close() save a partially loaded database over the file
+			if (this._destroyed) this._database = undefined;
+			this.throwIfDestroyed();
 			this.ext.logger.error('Failed to initialize JSON database', e);
 			this.ext.notificationManager?.warning(_('Failed to load JSON'), _('Clipboard history will be disabled'));
 
@@ -184,6 +213,13 @@ export class ClipboardEntryTracker {
 	}
 
 	public async destroy() {
+		this._destroyed = true;
+		// Closing a database that is still being opened makes the initialization fail
+		await this._initializing;
+		await this.close();
+	}
+
+	private async close() {
 		await this._database?.close();
 		this._database = undefined;
 	}

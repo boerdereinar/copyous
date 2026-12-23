@@ -115,9 +115,11 @@ export default class CopyousExtension extends Extension {
 
 		// Feedback
 		this.notificationManager = new NotificationManager(this);
+		const settings = this.settings;
 		tryCreateSoundManager(this)
 			.then((soundManager) => {
-				if (soundManager) this.soundManager = soundManager;
+				// The extension may have been disabled in the meantime
+				if (soundManager && settings === this.settings) this.soundManager = soundManager;
 			})
 			.catch(error);
 
@@ -281,7 +283,11 @@ export default class CopyousExtension extends Extension {
 		const historyTime = this.settings?.get_int('history-time');
 		if (historyTime === undefined || historyTime === 0) return;
 
-		await this.entryTracker?.deleteOldest();
+		const entryTracker = this.entryTracker;
+		await entryTracker?.deleteOldest();
+		// The extension may have been disabled in the meantime
+		if (entryTracker !== this.entryTracker) return;
+
 		this.historyTimeoutId = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 60, () => {
 			// Do not update the history if the dialog is open
 			this.updateHistory = this.clipboardDialog?.opened ?? false;
