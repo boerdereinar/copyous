@@ -602,6 +602,12 @@ export class GdaDatabase implements Database {
 			const id = await this.selectConflict(entry);
 			return id ?? -1;
 		} catch (e) {
+			// Violating the unique constraint on type and content throws an error
+			if (property === 'type' || property === 'content') {
+				const id = await this.selectConflict(entry);
+				if (id !== null && id !== entry.id) return id;
+			}
+
 			this.ext.logger.error(`Failed to update property "${property}" for entry ${entry.id}`, e);
 		}
 
