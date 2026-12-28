@@ -97,6 +97,8 @@ export class ClipboardItemHeader extends St.BoxLayout {
 	private readonly _headerContent: St.BoxLayout;
 	private readonly _headerTitle: St.Label;
 	private _titleEntry: St.Entry | null = null;
+	private _titleEntryDestroyId: number = 0;
+	private _finishEditingId: number = 0;
 	private readonly _timeLabel: TimeLabel;
 	public buttons: St.BoxLayout;
 	private readonly _deleteButton: St.Button;
@@ -384,9 +386,22 @@ export class ClipboardItemHeader extends St.BoxLayout {
 		});
 
 		this._titleEntry.clutter_text.connect('key-focus-out', () => {
-			if (this._isEditing) {
+			if (!this._isEditing) return;
+
+			if (this._titleEntry?.clutter_text.mapped) {
 				this.finishEditing(true);
+			} else {
+				// Focus was lost because the item is being unmapped, e.g. when it is removed. Changing its children
+				// before that is done crashes the shell.
+				this.queueFinishEditing();
 			}
+		});
+
+		// The entry can be destroyed together with the item while editing
+		this._titleEntryDestroyId = this._titleEntry.connect('destroy', () => {
+			this.cancelFinishEditing();
+			this._isEditing = false;
+			this._titleEntry = null;
 		});
 
 		// Insert entry before time label
@@ -394,8 +409,24 @@ export class ClipboardItemHeader extends St.BoxLayout {
 		this._titleEntry.grab_key_focus();
 	}
 
+	private queueFinishEditing() {
+		if (this._finishEditingId) return;
+
+		this._finishEditingId = GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
+			this._finishEditingId = 0;
+			this.finishEditing(true);
+			return GLib.SOURCE_REMOVE;
+		});
+	}
+
+	private cancelFinishEditing() {
+		if (this._finishEditingId) GLib.source_remove(this._finishEditingId);
+		this._finishEditingId = 0;
+	}
+
 	private finishEditing(save: boolean) {
 		if (!this._isEditing || !this._titleEntry) return;
+		this.cancelFinishEditing();
 		this._isEditing = false;
 		this.updateHeaderControls();
 		this.updateTitleDisplay();
@@ -403,6 +434,7 @@ export class ClipboardItemHeader extends St.BoxLayout {
 		// Capture entry reference before clearing
 		const entry = this._titleEntry;
 		this._titleEntry = null;
+		entry.disconnect(this._titleEntryDestroyId);
 
 		if (save) {
 			const newTitle = entry.text.trim();
@@ -417,8 +449,8 @@ export class ClipboardItemHeader extends St.BoxLayout {
 		// Remove entry from container
 		this._headerContent.remove_child(entry);
 
-		// Notify parent to restore focus
-		this.emit('editing-finished');
+		// Notify parent to restore focus, unless the item was removed or hidden
+		if (this.mapped) this.emit('editing-finished');
 	}
 
 	private updateTitleDisplay() {
