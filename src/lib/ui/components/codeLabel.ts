@@ -254,8 +254,6 @@ export function applyTheme(colorScheme: CustomColorScheme | undefined, highlight
 	},
 })
 export class CodeLabel extends St.Label {
-	private readonly _colorSchemeChangedId: number = -1;
-
 	private _code: string = '';
 	private _language: Language | null = null;
 	private _tabWidth = 4;
@@ -283,25 +281,16 @@ export class CodeLabel extends St.Label {
 		this._tabWidth = params.tabWidth;
 
 		// Update text when global color scheme changes
-		if (this.ext.themeManager) {
-			this._colorSchemeChangedId = this.ext.themeManager?.connect(
-				'notify::color-scheme',
-				this.updateText.bind(this),
-			);
-		}
+		const updateText = this.updateText.bind(this);
+		this.ext.themeManager?.connectObject('notify::color-scheme', updateText, this);
 
 		// Update text after hljs is loaded
-		this.ext.connectHljsInit(this.updateText.bind(this));
+		this.ext.connectHljsInit(updateText);
+
+		// The destroy method is not called when a parent is destroyed
+		this.connect('destroy', () => this.ext.disconnectHljsInit(updateText));
 
 		this.updateText();
-	}
-
-	override destroy(): void {
-		if (this._colorSchemeChangedId >= 0) {
-			this.ext.themeManager?.disconnect(this._colorSchemeChangedId);
-		}
-
-		super.destroy();
 	}
 
 	get code() {

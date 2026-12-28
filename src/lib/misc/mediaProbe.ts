@@ -150,6 +150,9 @@ export class MediaProbe {
 	}
 
 	private cancel(request: MediaProbeRequest) {
+		// Disconnecting from within the cancelled handler deadlocks, and it is only ever called once
+		request.cancellableSignalId = undefined;
+
 		const index = this.queue.indexOf(request);
 		if (index !== -1) this.queue.splice(index, 1);
 
