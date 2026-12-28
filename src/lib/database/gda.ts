@@ -223,6 +223,12 @@ function async_statement_execute_non_select(
 	});
 }
 
+// Whether the error is caused by another entry with the same type and content
+function is_conflict_error(error: unknown): boolean {
+	const message = (error as Error | null)?.message;
+	return message?.includes('UNIQUE constraint failed: clipboard.type, clipboard.content') ?? false;
+}
+
 // Remove double backslashes since libgda's sqlite escaping is broken
 function unescapeContent(content: string): string {
 	return content.replace(/\\\\/g, '\\');
@@ -602,6 +608,12 @@ export class GdaDatabase implements Database {
 			const id = await this.selectConflict(entry);
 			return id ?? -1;
 		} catch (e) {
+			// Only a violated unique constraint is a conflict, other errors must not cause the entry to be deleted
+			if (is_conflict_error(e)) {
+				const id = await this.selectConflict(entry);
+				if (id !== null && id !== entry.id) return id;
+			}
+
 			this.ext.logger.error(`Failed to update property "${property}" for entry ${entry.id}`, e);
 		}
 
