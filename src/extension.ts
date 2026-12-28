@@ -265,6 +265,10 @@ export default class CopyousExtension extends Extension {
 		this.hljsCallbacks.push(fn);
 	}
 
+	public disconnectHljsInit(fn: () => void) {
+		this.hljsCallbacks = this.hljsCallbacks?.filter((f) => f !== fn);
+	}
+
 	private async initEntryTracker() {
 		if (!this.entryTracker || !this.entryTracker.shouldInit) return;
 

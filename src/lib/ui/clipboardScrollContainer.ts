@@ -127,19 +127,30 @@ export class ClipboardScrollContainer extends St.BoxLayout {
 	public addItem(item: ClipboardItem): void {
 		this.insertOrMoveItem(item);
 
-		// Move item when datetime changes
-		item.entry.connect('notify::datetime', () => this.insertOrMoveItem(item, false));
-
-		// Delete item when deleted
-		item.entry.connect('delete', () => this.removeItem(item));
-
-		// Update search only when properties used by search can change.
-		item.entry.connect('notify::content', () => this.updateSearch(item));
-		item.entry.connect('notify::pinned', () => this.updateSearch(item));
-		item.entry.connect('notify::tag', () => this.updateSearch(item));
-		item.entry.connect('notify::type', () => this.updateSearch(item));
-		item.entry.connect('notify::metadata', () => this.updateSearch(item));
-		item.entry.connect('notify::title', () => this.updateSearch(item));
+		// The entry can outlive the item, so tie the handlers to the lifetime of the item
+		const updateSearch = () => this.updateSearch(item);
+		item.entry.connectObject(
+			// Move item when datetime changes
+			'notify::datetime',
+			() => this.insertOrMoveItem(item, false),
+			// Delete item when deleted
+			'delete',
+			() => this.removeItem(item),
+			// Update search only when properties used by search can change.
+			'notify::content',
+			updateSearch,
+			'notify::pinned',
+			updateSearch,
+			'notify::tag',
+			updateSearch,
+			'notify::type',
+			updateSearch,
+			'notify::metadata',
+			updateSearch,
+			'notify::title',
+			updateSearch,
+			item,
+		);
 	}
 
 	private insertOrMoveItem(item: ClipboardItem, search: boolean = true): void {
@@ -166,19 +177,22 @@ export class ClipboardScrollContainer extends St.BoxLayout {
 	}
 
 	public clearItems(): void {
+		const items = this.get_children().filter((child) => child instanceof ClipboardItem);
 		let focus = false;
-		for (const child of this.get_children()) {
-			if (child instanceof ClipboardItem) {
-				focus ||= child.has_key_focus();
-				this.remove_child(child);
-			}
+		for (const item of items) {
+			focus ||= item.has_key_focus();
+			this.remove_child(item);
 		}
+		this._lastFocus = null;
 		this.updateVisible();
 
 		if (focus) {
 			// Navigate to the search entry
 			global.focus_manager.get_group(this).navigate_focus(this, St.DirectionType.UP, true);
 		}
+
+		// Destroy the items after moving the focus away from them
+		for (const item of items) item.destroy();
 	}
 
 	public removeItem(child: ClipboardItem): void {
@@ -191,6 +205,7 @@ export class ClipboardScrollContainer extends St.BoxLayout {
 		}
 
 		this.remove_child(child);
+		if (this._lastFocus === child) this._lastFocus = null;
 		this.updateVisible();
 
 		if (hasKeyFocus) {
@@ -203,6 +218,8 @@ export class ClipboardScrollContainer extends St.BoxLayout {
 				global.focus_manager.get_group(this).navigate_focus(this, St.DirectionType.UP, true);
 			}
 		}
+
+		child.destroy();
 	}
 
 	public selectItem(index: number): boolean {

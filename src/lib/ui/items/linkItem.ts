@@ -65,6 +65,9 @@ export class LinkPreview extends St.Widget {
 			y_align: Clutter.ActorAlign.FILL,
 		});
 
+		// The destroy method is not called when a parent is destroyed
+		this.connect('destroy', () => this._cancellable.cancel());
+
 		this._title = new St.Label({ style_class: 'link-title', visible: false });
 		this.add_child(this._title);
 
@@ -287,11 +290,6 @@ export class LinkPreview extends St.Widget {
 			this._singleUrl.opacity = 255;
 			this._singleUrl.allocate(Clutter.ActorBox.new(x, y, width, height));
 		}
-	}
-
-	override destroy() {
-		this._cancellable.cancel();
-		super.destroy();
 	}
 }
 

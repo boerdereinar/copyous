@@ -166,6 +166,9 @@ export class ImagePreview extends ContentPreview {
 	constructor(ext: CopyousExtension, image: Gio.File) {
 		super();
 
+		// The destroy method is not called when a parent is destroyed
+		this.connect('destroy', () => this._cancellable.cancel());
+
 		this.add_style_class_name('image-preview');
 
 		if (image.query_exists(null)) {
@@ -218,11 +221,6 @@ export class ImagePreview extends ContentPreview {
 				min_height: 0,
 			}),
 		);
-	}
-
-	override destroy() {
-		this._cancellable.cancel();
-		super.destroy();
 	}
 
 	get backgroundSize() {
