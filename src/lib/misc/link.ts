@@ -6,7 +6,7 @@ import { Extension } from 'resource:///org/gnome/shell/extensions/extension.js';
 
 import type CopyousExtension from '../../extension.js';
 import { UserAgent, getCachePath } from '../common/constants.js';
-import { LinkMetadata } from '../database/database.js';
+import type { LinkMetadata } from '../database/database.js';
 
 import OutputStreamSpliceFlags = Gio.OutputStreamSpliceFlags;
 
@@ -131,30 +131,29 @@ export async function tryGetMetadata(
 	return empty;
 }
 
-function decodeHtml(html: string): string {
-	return html
-		.replace(/&amp;/g, '&') // Pre-check for `&amp;` to fix wrong encoding on many websites
-		.replace(/&([^;]+);/g, (_, s: string) => {
-			switch (s) {
-				case 'lt':
-					return '<';
-				case 'gt':
-					return '>';
-				case 'amp':
-					return '&';
-				case 'quot':
-					return '"';
-				case 'apos':
-					return "'";
-				case 'mdash':
-					return '—';
-				case 'ndash':
-					return '–';
-				default:
-					return '';
-			}
-		})
-		.replace(/&#(\d+);/g, (_, n: string) => String.fromCharCode(+n));
+const HtmlEntities: Record<string, string> = {
+	lt: '<',
+	gt: '>',
+	amp: '&',
+	quot: '"',
+	apos: "'",
+	nbsp: '\u00a0',
+	mdash: '—',
+	ndash: '–',
+};
+
+export function decodeHtml(html: string): string {
+	return html.replace(/&(#x[0-9a-fA-F]+|#\d+|[a-zA-Z]+);/g, (match, entity: string) => {
+		if (entity.startsWith('#x')) {
+			const codePoint = Number.parseInt(entity.slice(2), 16);
+			return codePoint >= 0 && codePoint <= 0x10ffff ? String.fromCodePoint(codePoint) : match;
+		}
+		if (entity.startsWith('#')) {
+			const codePoint = Number.parseInt(entity.slice(1), 10);
+			return codePoint >= 0 && codePoint <= 0x10ffff ? String.fromCodePoint(codePoint) : match;
+		}
+		return HtmlEntities[entity] ?? match;
+	});
 }
 
 export function getLinkImagePath(ext: Extension, url: string): Gio.File | null {

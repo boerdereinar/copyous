@@ -47,7 +47,16 @@ function contentChecksum(content: ClipboardContent): string | null {
 		case ContentType.Image:
 			return content.checksum;
 		case ContentType.File: {
-			const s = content.paths.map((f) => decodeURI(f).substring('file://'.length)).join('\n');
+			const s = content.paths
+				.map((f) => {
+					try {
+						return decodeURI(f);
+					} catch {
+						return f;
+					}
+				})
+				.map((f) => (f.startsWith('file://') ? f.substring('file://'.length) : f))
+				.join('\n');
 			return GLib.compute_checksum_for_string(GLib.ChecksumType.MD5, s, s.length);
 		}
 	}
@@ -387,7 +396,10 @@ export class ClipboardManager extends GObject.Object {
 
 			// Link
 			try {
-				if (trimmed.startsWith('http') && GLib.uri_is_valid(trimmed, GLib.UriFlags.NONE)) {
+				if (
+					(trimmed.startsWith('http://') || trimmed.startsWith('https://')) &&
+					GLib.uri_is_valid(trimmed, GLib.UriFlags.NONE)
+				) {
 					return [ItemType.Link, content.text, null];
 				}
 			} catch {
@@ -414,7 +426,7 @@ export class ClipboardManager extends GObject.Object {
 				const name = this.ext.hljs?.getLanguage(id)?.name ?? id;
 
 				const metadata = {
-					language: { id, name: id.length < name.length - 3 ? id.charAt(0) + id.slice(1) : name },
+					language: { id, name: id.length < name.length - 3 ? id.charAt(0).toUpperCase() + id.slice(1) : name },
 				};
 				return [ItemType.Code, content.text, metadata];
 			}

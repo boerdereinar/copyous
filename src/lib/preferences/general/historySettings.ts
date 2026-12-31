@@ -202,7 +202,7 @@ export class HistorySettings extends Adw.PreferencesGroup {
 			const file = Gio.File.new_for_path(location);
 
 			const dir = file.get_parent()!;
-			const fileName = file.get_basename()!.replace(/(.db|.json)$/, '');
+			const fileName = file.get_basename()!.replace(/(\.db|\.json)$/, '');
 			const dbFile = dir.get_child(`${fileName}.db`);
 			const jsonFile = dir.get_child(`${fileName}.json`);
 
@@ -221,7 +221,6 @@ export class HistorySettings extends Adw.PreferencesGroup {
 
 		this._databaseBackend.selected = backend - 1;
 		this._databaseBackend.connect('notify::selected', () => {
-			this._settings.set_enum('database-backend', this._databaseBackend.selected + 1);
 			this.updateDatabaseBackend(true);
 		});
 		this.updateDatabaseBackend(false);
@@ -269,7 +268,7 @@ export class HistorySettings extends Adw.PreferencesGroup {
 		const patterns = selected === 0 ? [] : selected === 1 ? ['*.db'] : ['*.json'];
 
 		const dialog = new Gtk.FileDialog({
-			initial_file: Gio.File.new_for_path(this.databaseLocation),
+			initial_file: Gio.File.new_for_path(this.databaseLocation || this._defaultDatabaseLocation),
 			default_filter: new Gtk.FileFilter({ patterns }),
 		});
 

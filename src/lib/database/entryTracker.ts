@@ -29,7 +29,7 @@ export class ClipboardEntryTracker {
 
 	async init(): Promise<ClipboardEntry[]> {
 		if (this._database) {
-			await this.clear();
+			this._entries.clear();
 			await this.destroy();
 		}
 
@@ -144,7 +144,7 @@ export class ClipboardEntryTracker {
 			await this._database.init();
 			return await this._database.entries();
 		} catch (e) {
-			this.ext.logger.error('Failed to load Gda');
+			this.ext.logger.error('Failed to load Gda', e);
 			this.ext.notificationManager?.warning(_('Failed to load Gda'), _('Clipboard history will be disabled'));
 
 			return null;
@@ -201,7 +201,7 @@ export class ClipboardEntryTracker {
 		metadata: Metadata | null = null,
 	): Promise<ClipboardEntry | null> {
 		const id = await this._database?.selectConflict({ type, content });
-		if (id) {
+		if (id !== null && id !== undefined) {
 			// Check if the entry is already tracked
 			const trackedEntry = this._entries.get(id);
 			if (trackedEntry) {

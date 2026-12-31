@@ -76,7 +76,10 @@ export class JsonDatabase extends MemoryDatabase {
 	}
 
 	public override async close(): Promise<void> {
-		if (this._saveTimeoutId >= 0) GLib.source_remove(this._saveTimeoutId);
+		if (this._saveTimeoutId >= 0) {
+			GLib.source_remove(this._saveTimeoutId);
+			this._saveTimeoutId = -1;
+		}
 		await this.flush();
 	}
 
