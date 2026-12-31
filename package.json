@@ -43,6 +43,7 @@
 		"launch-settings": "make launch-settings",
 		"launch-toolbox": "make launch-toolbox",
 		"test": "make test",
+		"test:unit": "node --import ./tests/unit/gjs-mock.ts --test tests/unit/*.test.ts",
 		"lint": "make lint",
 		"lint-fix": "make lint-fix",
 		"shexli": "make shexli"
