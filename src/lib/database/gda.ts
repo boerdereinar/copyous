@@ -101,6 +101,11 @@ function async_statement_execute_select<T>(
 	cancellable: Gio.Cancellable,
 ): Promise<DataModel<T>> {
 	return new Promise((resolve, reject: (reason: Error) => void) => {
+		if (cancellable.is_cancelled()) {
+			reject(new Error('Cancelled'));
+			return;
+		}
+
 		if ('async_statement_execute' in connection) {
 			// Gda 5
 			const id = connection.async_statement_execute(
@@ -112,36 +117,46 @@ function async_statement_execute_select<T>(
 			);
 
 			let i = 0;
+			let cancellableId = 0;
+			const cleanup = () => {
+				if (cancellableId > 0) {
+					cancellable.disconnect(cancellableId);
+					cancellableId = 0;
+				}
+			};
 			const timeoutId = GLib.timeout_add(GLib.PRIORITY_HIGH, 100, () => {
 				try {
 					const [result] = connection.async_fetch_result(id);
 					if (result) {
+						cleanup();
 						if (result instanceof Gda.DataModel) {
 							resolve(result as DataModel<T>);
 						} else {
 							reject(new Error('Statement is not a selection statement'));
 						}
-						cancellable.disconnect(cancellableId);
 						return GLib.SOURCE_REMOVE;
 					}
 
 					if (i >= 10) {
+						cleanup();
 						reject(new Error('Timeout'));
-						cancellable.disconnect(cancellableId);
 						return GLib.SOURCE_REMOVE;
 					}
 
 					i++;
-					cancellable.disconnect(cancellableId);
 					return GLib.SOURCE_CONTINUE;
 				} catch (error) {
+					cleanup();
 					reject(error as Error);
-					cancellable.disconnect(cancellableId);
 					return GLib.SOURCE_REMOVE;
 				}
 			});
 
-			const cancellableId = cancellable.connect(() => GLib.source_remove(timeoutId));
+			cancellableId = cancellable.connect(() => {
+				GLib.source_remove(timeoutId);
+				cancellableId = 0;
+				reject(new Error('Cancelled'));
+			});
 		} else {
 			// Gda 6
 			GLib.idle_add(GLib.PRIORITY_HIGH, () => {
@@ -165,6 +180,11 @@ function async_statement_execute_non_select(
 	cancellable: Gio.Cancellable,
 ): Promise<[number, Gda5.Set | Gda6.Set | null]> {
 	return new Promise((resolve, reject: (reason: Error) => void) => {
+		if (cancellable.is_cancelled()) {
+			reject(new Error('Cancelled'));
+			return;
+		}
+
 		if ('async_statement_execute' in connection) {
 			// Gda 5
 			const id = connection.async_statement_execute(
@@ -176,37 +196,47 @@ function async_statement_execute_non_select(
 			);
 
 			let i = 0;
+			let cancellableId = 0;
+			const cleanup = () => {
+				if (cancellableId > 0) {
+					cancellable.disconnect(cancellableId);
+					cancellableId = 0;
+				}
+			};
 			const timeoutId = GLib.timeout_add(GLib.PRIORITY_HIGH, 100, () => {
 				try {
 					const [result, lastRow] = connection.async_fetch_result(id);
 					if (result) {
+						cleanup();
 						if (result instanceof Gda.Set) {
 							const rows = result.get_holder_value('IMPACTED_ROWS') as number | null;
 							resolve([rows ?? -2, lastRow]);
 						} else {
 							reject(new Error('Statement is a selection statement'));
 						}
-						cancellable.disconnect(cancellableId);
 						return GLib.SOURCE_REMOVE;
 					}
 
 					if (i >= 10) {
+						cleanup();
 						reject(new Error('Timeout'));
-						cancellable.disconnect(cancellableId);
 						return GLib.SOURCE_REMOVE;
 					}
 
 					i++;
-					cancellable.disconnect(cancellableId);
 					return GLib.SOURCE_CONTINUE;
 				} catch (error) {
+					cleanup();
 					reject(error as Error);
-					cancellable.disconnect(cancellableId);
 					return GLib.SOURCE_REMOVE;
 				}
 			});
 
-			const cancellableId = cancellable.connect(() => GLib.source_remove(timeoutId));
+			cancellableId = cancellable.connect(() => {
+				GLib.source_remove(timeoutId);
+				cancellableId = 0;
+				reject(new Error('Cancelled'));
+			});
 		} else {
 			// Gda 6
 			GLib.idle_add(GLib.PRIORITY_HIGH, () => {
@@ -261,7 +291,10 @@ export class GdaDatabase implements Database {
 	}
 
 	public async init(): Promise<void> {
-		await open_async(this._connection);
+		const opened = await open_async(this._connection);
+		if (!opened) {
+			throw new Error('Failed to open database connection');
+		}
 		this.ext.logger.info('Opened database connection');
 
 		// Version table
@@ -406,7 +439,7 @@ export class GdaDatabase implements Database {
 			// SELECT * FROM clipboard
 			const builder = new this._Gda.SqlBuilder({ stmt_type: this._Gda.SqlStatementType.SELECT });
 			builder.select_add_target('clipboard', null);
-			builder.select_add_field('id', null, null);
+			const id = builder.select_add_field('id', null, null);
 			builder.select_add_field('type', null, null);
 			builder.select_add_field('content', null, null);
 			builder.select_add_field('pinned', null, null);
@@ -415,6 +448,7 @@ export class GdaDatabase implements Database {
 			builder.select_add_field('metadata', null, null);
 			builder.select_add_field('title', null, null);
 			builder.select_order_by(datetimeId, false, null);
+			builder.select_order_by(id, false, null);
 
 			const stmt = builder.get_statement();
 			const dataModel = await async_statement_execute_select<ClipboardEntry>(
@@ -565,7 +599,7 @@ export class GdaDatabase implements Database {
 	): Promise<number> {
 		try {
 			let value = entry[property] ?? 'NULL';
-			if (property === 'metadata') value = JSON.stringify(entry['metadata']);
+			if (property === 'metadata') value = entry['metadata'] !== null ? JSON.stringify(entry['metadata']) : 'NULL';
 			else if (property === 'datetime') value = convert_datetime(entry['datetime']);
 
 			// UPDATE table
@@ -648,9 +682,10 @@ export class GdaDatabase implements Database {
 			}) as SqlBuilder<ClipboardEntry>;
 			selectBuilder.compound_set_type(this._Gda.SqlStatementCompoundType.UNION);
 
-			// SELECT id FROM table WHERE NOT (pinned == true OR tag IS NOT NULL) ORDER BY datetime LIMIT -1 OFFSET offset
+			// SELECT id FROM table WHERE NOT (pinned == true OR tag IS NOT NULL) ORDER BY datetime DESC, id DESC LIMIT -1 OFFSET offset
 			const [select1Builder] = this.selectToDeleteBuilder();
 			select1Builder.select_order_by(select1Builder.add_id('datetime'), false, null);
+			select1Builder.select_order_by(select1Builder.add_id('id'), false, null);
 			select1Builder.select_set_limit(add_expr_value(select1Builder, -1), add_expr_value(select1Builder, offset));
 
 			// SELECT id FROM table WHERE NOT (pinned == true OR tag IS NOT NULL) AND datetime < DATETIME('now', '-n minutes')

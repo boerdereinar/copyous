@@ -3,7 +3,7 @@ import GObject from 'gi://GObject';
 
 import { ItemType } from '../common/constants.js';
 import { ClipboardHistory } from '../common/settings.js';
-import { ClipboardEntry, Database, Metadata } from './database.js';
+import { ClipboardEntry, type Database, type Metadata } from './database.js';
 
 /**
  * In memory database
@@ -11,7 +11,7 @@ import { ClipboardEntry, Database, Metadata } from './database.js';
 export class MemoryDatabase implements Database {
 	protected _entries: Map<string, ClipboardEntry> = new Map();
 	protected _keys: Map<number, string> = new Map();
-	protected _id: number = 0;
+	protected _id: number = 1;
 
 	constructor() {}
 
@@ -47,7 +47,7 @@ export class MemoryDatabase implements Database {
 	}
 
 	public entries(): Promise<ClipboardEntry[]> {
-		const entries = Array.from(this._entries.values()).sort((a, b) => b.datetime.compare(a.datetime));
+		const entries = Array.from(this._entries.values()).sort((a, b) => b.datetime.compare(a.datetime) || b.id - a.id);
 		return Promise.resolve(entries);
 	}
 
@@ -81,11 +81,11 @@ export class MemoryDatabase implements Database {
 		entry: ClipboardEntry,
 		property: Exclude<keyof ClipboardEntry, keyof GObject.Object>,
 	): Promise<number> {
-		if (property !== 'content') return Promise.resolve(-1);
+		if (property !== 'content' && property !== 'type') return Promise.resolve(-1);
 
 		const key = this.entryToKey(entry);
 		const existingEntry = this._entries.get(key);
-		if (existingEntry) {
+		if (existingEntry && existingEntry.id !== entry.id) {
 			return Promise.resolve(existingEntry.id);
 		} else {
 			const prevKey = this._keys.get(entry.id);

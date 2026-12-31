@@ -128,18 +128,27 @@ export class ClipboardScrollContainer extends St.BoxLayout {
 		this.insertOrMoveItem(item);
 
 		// Move item when datetime changes
-		item.entry.connect('notify::datetime', () => this.insertOrMoveItem(item, false));
-
-		// Delete item when deleted
-		item.entry.connect('delete', () => this.removeItem(item));
-
-		// Update search only when properties used by search can change.
-		item.entry.connect('notify::content', () => this.updateSearch(item));
-		item.entry.connect('notify::pinned', () => this.updateSearch(item));
-		item.entry.connect('notify::tag', () => this.updateSearch(item));
-		item.entry.connect('notify::type', () => this.updateSearch(item));
-		item.entry.connect('notify::metadata', () => this.updateSearch(item));
-		item.entry.connect('notify::title', () => this.updateSearch(item));
+		item.entry.connectObject(
+			'notify::datetime',
+			() => this.insertOrMoveItem(item, false),
+			// Delete item when deleted
+			'delete',
+			() => this.removeItem(item),
+			// Update search only when properties used by search can change.
+			'notify::content',
+			() => this.updateSearch(item),
+			'notify::pinned',
+			() => this.updateSearch(item),
+			'notify::tag',
+			() => this.updateSearch(item),
+			'notify::type',
+			() => this.updateSearch(item),
+			'notify::metadata',
+			() => this.updateSearch(item),
+			'notify::title',
+			() => this.updateSearch(item),
+			this,
+		);
 	}
 
 	private insertOrMoveItem(item: ClipboardItem, search: boolean = true): void {
@@ -147,9 +156,12 @@ export class ClipboardScrollContainer extends St.BoxLayout {
 
 		let i = 0;
 		for (const c of this.get_children()) {
-			if (c instanceof ClipboardItem && c.entry.datetime.compare(item.entry.datetime) <= 0) {
-				this.insert_child_at_index(item, i);
-				break;
+			if (c instanceof ClipboardItem) {
+				const cmp = c.entry.datetime.compare(item.entry.datetime);
+				if (cmp < 0 || (cmp === 0 && c.entry.id <= item.entry.id)) {
+					this.insert_child_at_index(item, i);
+					break;
+				}
 			}
 			i++;
 		}
@@ -170,6 +182,7 @@ export class ClipboardScrollContainer extends St.BoxLayout {
 		for (const child of this.get_children()) {
 			if (child instanceof ClipboardItem) {
 				focus ||= child.has_key_focus();
+				child.entry.disconnectObject(this);
 				this.remove_child(child);
 			}
 		}
@@ -190,6 +203,7 @@ export class ClipboardScrollContainer extends St.BoxLayout {
 			newFocus = get_next_visible_sibling(child) ?? get_previous_visible_sibling(child);
 		}
 
+		child.entry.disconnectObject(this);
 		this.remove_child(child);
 		this.updateVisible();
 
