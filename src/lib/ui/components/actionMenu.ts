@@ -129,11 +129,15 @@ export class ActionPopupMenuSection extends PopupMenu.PopupMenuSection<ActionPop
 		this._menuActions = [];
 
 		this._monitor = getActionsConfigPath(ext).monitor(Gio.FileMonitorFlags.NONE, null);
-		this._monitor.connect('changed', async (_source, _file, _otherFile, eventType) => {
-			if (eventType === Gio.FileMonitorEvent.CHANGES_DONE_HINT) {
-				await this.updateActions();
-			}
-		});
+		this._monitor.connectObject(
+			'changed',
+			async (_source: unknown, _file: unknown, _otherFile: unknown, eventType: Gio.FileMonitorEvent) => {
+				if (eventType === Gio.FileMonitorEvent.CHANGES_DONE_HINT) {
+					await this.updateActions();
+				}
+			},
+			this,
+		);
 		this.updateActions(true).catch(() => {});
 	}
 
@@ -158,6 +162,7 @@ export class ActionPopupMenuSection extends PopupMenu.PopupMenuSection<ActionPop
 
 		for (const action of this._menuActions) {
 			this.addMenuItem(action);
+			if (this._entry) action.update(this._config, this._entry);
 			action.connect('run', async (_action, a: Action) => {
 				if (this._entry) await this.run(this._entry, a);
 			});
@@ -205,16 +210,21 @@ export class ActionPopupMenuSection extends PopupMenu.PopupMenuSection<ActionPop
 			return GLib.SOURCE_REMOVE;
 		});
 
-		token.connect(() => {
-			if (timeoutId >= 0) GLib.source_remove(timeoutId);
+		let process: Gio.Subprocess | null = null;
+		const cancelId = token.connect(() => {
+			if (timeoutId >= 0) {
+				GLib.source_remove(timeoutId);
+				timeoutId = -1;
+			}
 			const i = this._tokens.indexOf(token);
 			if (i >= 0) this._tokens.splice(i, 1);
+			process?.force_exit();
 		});
 
 		try {
 			const flags =
 				Gio.SubprocessFlags.STDIN_PIPE | Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE;
-			const process = Gio.Subprocess.new(['sh', '-c', action.command, '_', ...match.slice(1)], flags);
+			process = Gio.Subprocess.new(['sh', '-c', action.command, '_', ...match.slice(1)], flags);
 
 			// Wait for the command to complete and handle the output
 			const [stdout, stderr] = await process.communicate_utf8_async(entry.content, token);
@@ -237,7 +247,13 @@ export class ActionPopupMenuSection extends PopupMenu.PopupMenuSection<ActionPop
 		} catch (e) {
 			this.ext.logger.error(e);
 		} finally {
-			token.cancel();
+			token.disconnect(cancelId);
+			if (timeoutId >= 0) {
+				GLib.source_remove(timeoutId);
+				timeoutId = -1;
+			}
+			const i = this._tokens.indexOf(token);
+			if (i >= 0) this._tokens.splice(i, 1);
 		}
 	}
 
@@ -266,7 +282,8 @@ export class ActionPopupMenuSection extends PopupMenu.PopupMenuSection<ActionPop
 	}
 
 	override destroy(): void {
-		this._tokens.forEach((t) => t.cancel());
+		this._tokens.splice(0).forEach((t) => t.cancel());
+		this._monitor.disconnectObject(this);
 		this._monitor.cancel();
 		super.destroy();
 	}

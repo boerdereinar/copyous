@@ -7,6 +7,8 @@ import type { ProbeResult } from '../../scripts/mediaProbeWorker.js';
 
 Gio._promisify(Gio.Subprocess.prototype, 'communicate_utf8_async');
 
+const PROBE_TIMEOUT_SECONDS = 15;
+
 interface MediaProbeRequest {
 	uri: string;
 	resolve: (result: ProbeResult) => void;
@@ -87,13 +89,26 @@ export class MediaProbe {
 		this.activeRequests = requests;
 		this.running = true;
 		let process: Gio.Subprocess | null = null;
+		let timedOut = false;
+		let timeoutId = -1;
 		try {
 			process = Gio.Subprocess.new(
 				['gjs', '-m', this._workerPath, ...requests.map(({ uri }) => uri)],
 				Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE,
 			);
 			this.process = process;
+			timeoutId = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, PROBE_TIMEOUT_SECONDS, () => {
+				timeoutId = -1;
+				timedOut = true;
+				process?.force_exit();
+				return GLib.SOURCE_REMOVE;
+			});
+
 			const [stdout, stderr] = await process.communicate_utf8_async(null, null);
+			if (timedOut) {
+				throw new Error('Media probe worker timed out');
+			}
+
 			if (!process.get_successful()) {
 				throw new Error(stderr.trim() || 'Media probe worker failed');
 			}
@@ -105,6 +120,7 @@ export class MediaProbe {
 		} catch (error) {
 			for (const request of requests) this.reject(request, String(error));
 		} finally {
+			if (timeoutId >= 0) GLib.source_remove(timeoutId);
 			if (this.process === process) this.process = null;
 			if (this.activeRequests === requests) this.activeRequests = [];
 			this.running = false;

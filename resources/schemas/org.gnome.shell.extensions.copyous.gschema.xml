@@ -169,7 +169,7 @@
 			<summary>Also copy clipboard items to the primary clipboard</summary>
 		</key>
 		<key name="update-date-on-copy" type="b">
-			<default>true</default>
+			<default>false</default>
 			<summary>Update the copied date of clipboard items when selected from clipboard history</summary>
 		</key>
 

@@ -9,6 +9,7 @@
 		"declarationDir": "./dist/types/tests"
 	},
 	"include": ["tests/", "types/**/*.d.ts"],
+	"exclude": ["tests/unit/"],
 	"references": [
 		{ "path": "./tsconfig.src.json" }
 	]

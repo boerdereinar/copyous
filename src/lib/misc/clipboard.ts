@@ -17,8 +17,54 @@ import { Keyboard } from './keyboard.js';
 
 Gio._promisify(Gio.File.prototype, 'load_contents_async');
 Gio._promisify(Gio.File.prototype, 'replace_contents_async');
-Gio._promisify(Gio.MemoryOutputStream.prototype, 'splice_async');
+Gio._promisify(Gio.InputStream.prototype, 'read_bytes_async');
 Gio._promisify(Meta.SelectionSource.prototype, 'read_async');
+
+const MAX_CLIPBOARD_BYTES = 50 * 1024 * 1024;
+const STREAM_CHUNK_BYTES = 64 * 1024;
+
+function readStreamWithLimit(stream: Gio.InputStream, maxBytes: number): Promise<Uint8Array | null> {
+	const chunks: Uint8Array[] = [];
+	let total = 0;
+
+	const finish = (value: Uint8Array | null): Uint8Array | null => {
+		try {
+			stream.close(null);
+		} catch {
+			// Ignore close errors
+		}
+		return value;
+	};
+
+	const readNext = (): Promise<Uint8Array | null> => {
+		const size = Math.min(STREAM_CHUNK_BYTES, maxBytes - total + 1);
+		return stream.read_bytes_async(size, GLib.PRIORITY_DEFAULT, null).then((bytes) => {
+			if (bytes.get_size() === 0) {
+				const out = new Uint8Array(total);
+				let offset = 0;
+				for (const chunk of chunks) {
+					out.set(chunk, offset);
+					offset += chunk.byteLength;
+				}
+				return finish(out);
+			}
+
+			const data = bytes.toArray();
+			total += data.byteLength;
+			if (total > maxBytes) {
+				return finish(null);
+			}
+
+			chunks.push(data);
+			return readNext();
+		});
+	};
+
+	return readNext().catch((err: unknown) => {
+		finish(null);
+		throw err;
+	});
+}
 
 const MimeTypes = {
 	Text: ['text/plain;charset=utf-8', 'UTF8_STRING', 'text/plain', 'STRING'],
@@ -47,7 +93,16 @@ function contentChecksum(content: ClipboardContent): string | null {
 		case ContentType.Image:
 			return content.checksum;
 		case ContentType.File: {
-			const s = content.paths.map((f) => decodeURI(f).substring('file://'.length)).join('\n');
+			const s = content.paths
+				.map((f) => {
+					try {
+						return decodeURI(f);
+					} catch {
+						return f;
+					}
+				})
+				.map((f) => (f.startsWith('file://') ? f.substring('file://'.length) : f))
+				.join('\n');
 			return GLib.compute_checksum_for_string(GLib.ChecksumType.MD5, s, s.length);
 		}
 	}
@@ -93,6 +148,8 @@ export class ClipboardManager extends GObject.Object {
 	private keyboard: Keyboard | undefined;
 	private signalId: number = -1;
 	private pasteSignalId: number = -1;
+	private destroyed: boolean = false;
+	private ownerChangedSeq: number = 0;
 
 	private prevClipboard: [ContentType, string] | null = null;
 
@@ -112,6 +169,9 @@ export class ClipboardManager extends GObject.Object {
 	}
 
 	public destroy() {
+		this.destroyed = true;
+		this.ownerChangedSeq++;
+
 		this.textDecoder = undefined;
 		this.textEncoder = undefined;
 		this.graphemeSegmenter = undefined;
@@ -231,6 +291,8 @@ export class ClipboardManager extends GObject.Object {
 				try {
 					const image = Gio.File.new_for_uri(entry.content);
 					const [contents, _etag] = await image.load_contents_async(null);
+					if (this.destroyed) return;
+
 					const [contentType] = Gio.content_type_guess(image.get_path(), contents);
 					const mimetype = Gio.content_type_get_mime_type(contentType);
 					if (!mimetype) break;
@@ -271,12 +333,16 @@ export class ClipboardManager extends GObject.Object {
 		selectionType: Meta.SelectionType,
 		selectionSource: Meta.SelectionSource | null,
 	) {
+		const seq = ++this.ownerChangedSeq;
+
 		try {
+			if (this.destroyed) return;
 			if (selectionSource === null) return;
 			if (selectionType !== Meta.SelectionType.SELECTION_CLIPBOARD) return;
 
 			const mimeTypes = selectionSource.get_mimetypes();
 			const content = await this.getContent(selectionSource, mimeTypes);
+			if (this.destroyed || seq !== this.ownerChangedSeq) return;
 			if (!content) return;
 
 			const checksum = contentChecksum(content);
@@ -304,15 +370,17 @@ export class ClipboardManager extends GObject.Object {
 			if (!this.shouldSave(mimeTypes)) return;
 
 			const res = await this.convertContent(content);
+			if (this.destroyed || seq !== this.ownerChangedSeq) return;
 			if (!res) return;
 
 			const [type, text, metadata] = res;
 			const entry = await this.tracker.insert(type, text, metadata);
+			if (this.destroyed) return;
 			if (entry) {
 				this.emit('clipboard', entry);
 			}
 		} catch (e) {
-			this.ext.logger.error(e);
+			if (!this.destroyed) this.ext.logger.error(e);
 		}
 	}
 
@@ -320,23 +388,23 @@ export class ClipboardManager extends GObject.Object {
 		selectionSource: Meta.SelectionSource,
 		mimeTypes: readonly string[],
 	): Promise<ClipboardContent | null> {
-		async function getBytes(mimeType: string): Promise<Uint8Array<ArrayBufferLike>> {
+		const logger = this.ext.logger;
+
+		async function getBytes(mimeType: string): Promise<Uint8Array | null> {
 			const source = await selectionSource.read_async(mimeType, null);
-			const out = Gio.MemoryOutputStream.new_resizable();
-			await out.splice_async(
-				source,
-				Gio.OutputStreamSpliceFlags.CLOSE_SOURCE | Gio.OutputStreamSpliceFlags.CLOSE_TARGET,
-				GLib.PRIORITY_DEFAULT,
-				null,
-			);
-			return out.steal_as_bytes().toArray();
+			const data = await readStreamWithLimit(source, MAX_CLIPBOARD_BYTES);
+			if (data === null) {
+				logger.warn(`Ignoring clipboard item exceeding ${MAX_CLIPBOARD_BYTES} bytes`);
+			}
+
+			return data;
 		}
 
 		// Image
 		const imageMimeType = MimeTypes.Image.find((value) => mimeTypes.includes(value));
 		if (imageMimeType) {
 			const bytes = await getBytes(imageMimeType);
-			if (bytes.length > 0) {
+			if (bytes && bytes.length > 0) {
 				const checksum = GLib.compute_checksum_for_bytes(GLib.ChecksumType.MD5, bytes);
 				if (!checksum) return null;
 				return { type: ContentType.Image, mimetype: imageMimeType, data: bytes, checksum };
@@ -349,7 +417,9 @@ export class ClipboardManager extends GObject.Object {
 		const fileMimeType = MimeTypes.File.find((value) => mimeTypes.includes(value));
 		if (fileMimeType) {
 			const bytes = await getBytes(fileMimeType);
-			const text = this.textDecoder!.decode(bytes).trim();
+			if (!bytes || !this.textDecoder) return null;
+
+			const text = this.textDecoder.decode(bytes).trim();
 			if (text) {
 				const files = text
 					.split('\n')
@@ -370,7 +440,9 @@ export class ClipboardManager extends GObject.Object {
 		const textMimeType = MimeTypes.Text.find((value) => mimeTypes.includes(value));
 		if (textMimeType) {
 			const bytes = await getBytes(textMimeType);
-			const text = this.textDecoder!.decode(bytes);
+			if (!bytes || !this.textDecoder) return null;
+
+			const text = this.textDecoder.decode(bytes);
 			if (text && text.trim()) {
 				return { type: ContentType.Text, text };
 			} else {
@@ -387,7 +459,10 @@ export class ClipboardManager extends GObject.Object {
 
 			// Link
 			try {
-				if (trimmed.startsWith('http') && GLib.uri_is_valid(trimmed, GLib.UriFlags.NONE)) {
+				if (
+					(trimmed.startsWith('http://') || trimmed.startsWith('https://')) &&
+					GLib.uri_is_valid(trimmed, GLib.UriFlags.NONE)
+				) {
 					return [ItemType.Link, content.text, null];
 				}
 			} catch {
@@ -414,7 +489,7 @@ export class ClipboardManager extends GObject.Object {
 				const name = this.ext.hljs?.getLanguage(id)?.name ?? id;
 
 				const metadata = {
-					language: { id, name: id.length < name.length - 3 ? id.charAt(0) + id.slice(1) : name },
+					language: { id, name: id.length < name.length - 3 ? id.charAt(0).toUpperCase() + id.slice(1) : name },
 				};
 				return [ItemType.Code, content.text, metadata];
 			}
