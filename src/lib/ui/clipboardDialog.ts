@@ -402,6 +402,18 @@ export class ClipboardDialog extends Clutter.Actor {
 	}
 
 	override destroy() {
+		if (this._open || this._closing) {
+			this._open = false;
+			this._closing = false;
+			this._dialog.remove_all_transitions();
+			global.compositor.enable_unredirect();
+		}
+
+		if (this._grab) {
+			Main.popModal(this._grab);
+			this._grab = null;
+		}
+
 		(Main.inputMethod as Clutter.InputMethod).disconnectObject(this);
 		this._ibusManager.disconnectObject(this);
 		this.ext.settings.disconnectObject(this);
@@ -533,8 +545,13 @@ export class ClipboardDialog extends Clutter.Actor {
 			duration: ANIMATION_TIME,
 			mode,
 			onComplete: () => {
-				Main.popModal(this._grab);
-				this._grab = null;
+				if (!this._closing) return;
+
+				if (this._grab) {
+					Main.popModal(this._grab);
+					this._grab = null;
+				}
+
 				this._closing = false;
 				this.hide();
 				global.compositor.enable_unredirect();
@@ -585,10 +602,19 @@ export class ClipboardDialog extends Clutter.Actor {
 			'open-menu',
 			(_: unknown, x: number, y: number, w: number, h: number) => {
 				// Connect the menu signal to update the hover state of the item and remove the signal when the menu is closed
+				let destroyed = false;
 				const signalId = this._clipboardItemMenu.connect('open-state-changed', (_menu, state: boolean) => {
-					item.sync_hover();
-					if (!state) this._clipboardItemMenu.disconnect(signalId);
+					if (!destroyed) item.sync_hover();
+					if (!state) {
+						this._clipboardItemMenu.disconnect(signalId);
+						item.disconnect(destroyId);
+					}
 					return true;
+				});
+
+				const destroyId = item.connect('destroy', () => {
+					destroyed = true;
+					this._clipboardItemMenu.disconnect(signalId);
 				});
 
 				this._clipboardItemMenu.arrowAlignment = w === 0 && h === 0 ? 0 : 0.5;
@@ -738,7 +764,7 @@ export class ClipboardDialog extends Clutter.Actor {
 		const unicode = Clutter.keysym_to_unicode(keysym);
 		if (unicode === 0) return false;
 
-		return String.fromCharCode(unicode).trim().length > 0;
+		return String.fromCodePoint(unicode).trim().length > 0;
 	}
 
 	override vfunc_key_press_event(event: Clutter.Event): boolean {

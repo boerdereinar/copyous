@@ -72,6 +72,7 @@ export default class CopyousExtension extends Extension {
 			async () => {
 				// Update the history when the dialog is closed and an update was scheduled while the dialog was open
 				if (!this.clipboardDialog?.opened && this.updateHistory) {
+					this.updateHistory = false;
 					await this.entryTracker?.deleteOldest();
 				}
 			},
@@ -276,7 +277,10 @@ export default class CopyousExtension extends Extension {
 	}
 
 	private async initHistoryTimeout() {
-		if (this.historyTimeoutId >= 0) GLib.source_remove(this.historyTimeoutId);
+		if (this.historyTimeoutId >= 0) {
+			GLib.source_remove(this.historyTimeoutId);
+			this.historyTimeoutId = -1;
+		}
 
 		const historyTime = this.settings?.get_int('history-time');
 		if (historyTime === undefined || historyTime === 0) return;
