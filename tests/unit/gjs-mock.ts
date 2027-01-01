@@ -50,7 +50,13 @@ const MOCK_MODULES: Record<string, string> = {
 			get_environ: () => [],
 			environ_getenv: () => null,
 			compute_checksum_for_string: () => 'mock-checksum',
-			uri_parse: (url) => ({ parse_relative: () => ({ to_string: () => url }) }),
+			uri_parse: (url) => {
+				const parsed = new URL(url);
+				return {
+					get_scheme: () => parsed.protocol.slice(0, -1),
+					parse_relative: (rel) => ({ to_string: () => new URL(rel, url).toString() }),
+				};
+			},
 		};
 	`,
 	'gi://GObject': `
@@ -100,12 +106,17 @@ const MOCK_MODULES: Record<string, string> = {
 			async replace_async() { return { splice_async: async () => {} }; }
 			async replace_contents_async() {}
 		}
+		export class InputStream {
+			read_bytes_async() {}
+			close() {}
+		}
 		export class OutputStream {}
 		export const OutputStreamSpliceFlags = { CLOSE_SOURCE: 1, CLOSE_TARGET: 2 };
 		export const FileCreateFlags = { REPLACE_DESTINATION: 1 };
 		export const SettingsBindFlags = { DEFAULT: 0 };
 		export default {
 			File,
+			InputStream,
 			OutputStream,
 			OutputStreamSpliceFlags,
 			FileCreateFlags,

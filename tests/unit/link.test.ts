@@ -3,7 +3,7 @@ import './gjs-mock.ts';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { decodeHtml } from '../../src/lib/misc/link.ts';
+import { decodeHtml, isHttpUrl } from '../../src/lib/misc/link.ts';
 
 describe('decodeHtml', () => {
 	it('decodes named HTML entities', () => {
@@ -23,5 +23,16 @@ describe('decodeHtml', () => {
 
 	it('preserves unknown entities and out-of-range code points', () => {
 		assert.equal(decodeHtml('&notanentity; &#x99999999;'), '&notanentity; &#x99999999;');
+	});
+});
+
+describe('isHttpUrl', () => {
+	it('accepts http and https URLs only', () => {
+		assert.equal(isHttpUrl('https://example.com/page'), true);
+		assert.equal(isHttpUrl('http://example.com'), true);
+		assert.equal(isHttpUrl('file:///etc/passwd'), false);
+		assert.equal(isHttpUrl('javascript:alert(1)'), false);
+		assert.equal(isHttpUrl('httpfoo://example.com'), false);
+		assert.equal(isHttpUrl('not a url'), false);
 	});
 });
