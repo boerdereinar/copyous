@@ -127,14 +127,12 @@ export class ClipboardScrollContainer extends St.BoxLayout {
 	public addItem(item: ClipboardItem): void {
 		this.insertOrMoveItem(item);
 
-		// Move item when datetime changes
+		// Move item on datetime change, remove on delete, and re-filter on searchable field changes
 		item.entry.connectObject(
 			'notify::datetime',
 			() => this.insertOrMoveItem(item, false),
-			// Delete item when deleted
 			'delete',
 			() => this.removeItem(item),
-			// Update search only when properties used by search can change.
 			'notify::content',
 			() => this.updateSearch(item),
 			'notify::pinned',
