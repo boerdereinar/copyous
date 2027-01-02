@@ -186,7 +186,7 @@ export class FileItem extends ClipboardItem {
 			}
 
 			const info = await createFileInfo(this.ext, file, this._fileType, this._cancellable);
-			if (this._cancellable.is_cancelled()) {
+			if (this._cancellable.is_cancelled() || this._fileInfo !== undefined) {
 				info.destroy();
 				return;
 			}
