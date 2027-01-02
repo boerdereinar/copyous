@@ -51,13 +51,23 @@ export class ContentPreview extends St.BoxLayout {
  */
 const PREVIEW_MAX_HEIGHT = 4096;
 
+interface ImageSize {
+	width: number;
+	height: number;
+	/** Whether the image is a vector image */
+	scalable: boolean;
+}
+
 /**
- * Gets the size of an image. PNG sizes are read from the header directly, since GdkPixbuf.get_file_info can go
- * through a sandboxed glycin loader, which takes 100-150ms for a large screenshot.
+ * Gets the size of an image. PNG sizes are read from the header directly, since GdkPixbuf can go through a
+ * sandboxed glycin loader, which takes 100-150ms for a large screenshot. Other sizes are read in a worker thread,
+ * since GdkPixbuf deletes a temporary file when it uses glycin, and GVfs blocks the calling thread for up to 25s on
+ * that while gvfsd-metadata is busy.
  * @param image The image
- * @returns The width and height of the image
+ * @param cancellable The cancellable
+ * @returns The size of the image
  */
-function getImageSize(image: Gio.File): [number, number] {
+export async function getImageSize(image: Gio.File, cancellable: Gio.Cancellable): Promise<ImageSize> {
 	try {
 		const stream = image.read(null);
 		const header = stream.read_bytes(24, null).toArray();
@@ -69,15 +79,23 @@ function getImageSize(image: Gio.File): [number, number] {
 			const view = new DataView(header.buffer, header.byteOffset, header.byteLength);
 			const width = view.getUint32(16);
 			const height = view.getUint32(20);
-			if (width > 0 && height > 0) return [width, height];
+			if (width > 0 && height > 0) return { width, height, scalable: false };
 		}
 	} catch {
 		// Fall back to GdkPixbuf
 	}
 
-	const [format, width, height] = GdkPixbuf.Pixbuf.get_file_info(image.get_path()!);
-	if (format === null) throw new Error('Unknown image format');
-	return [width, height];
+	return new Promise((resolve, reject: (reason: Error) => void) => {
+		GdkPixbuf.Pixbuf.get_file_info_async(image.get_path()!, cancellable, (_source, result) => {
+			try {
+				const [format, width, height] = GdkPixbuf.Pixbuf.get_file_info_finish(result);
+				if (format === null) throw new Error('Unknown image format');
+				resolve({ width, height, scalable: format.is_scalable() });
+			} catch (error) {
+				reject(error as Error);
+			}
+		});
+	});
 }
 
 /**
@@ -96,19 +114,11 @@ function getPreviewFile(ext: Extension, image: Gio.File, width: number, height: 
 }
 
 /**
- * Creates a downscaled copy of an image. Decoding and encoding run in worker threads, since a large
- * screenshot would block the shell for several hundred milliseconds.
- * @param image The original image
- * @param preview The file to save the downscaled copy to
- * @param cancellable The cancellable
+ * Loads a vector image at the preview size. This renders on the main thread, since GdkPixbuf can only render at a
+ * given size there, and rendering at the original size can take seconds and hundreds of megabytes.
  */
-async function createPreviewFile(image: Gio.File, preview: Gio.File, cancellable: Gio.Cancellable): Promise<void> {
-	const previewDir = preview.get_parent()!;
-	if (!previewDir.query_exists(null)) previewDir.make_directory_with_parents(null);
-
-	// Scale to the maximum width, keeping the aspect ratio unless the image is extremely tall
-	const input = await image.read_async(GLib.PRIORITY_DEFAULT, cancellable);
-	const pixbuf = await new Promise<GdkPixbuf.Pixbuf>((resolve, reject: (reason: Error) => void) => {
+function loadScalablePreview(input: Gio.InputStream, cancellable: Gio.Cancellable): Promise<GdkPixbuf.Pixbuf> {
+	return new Promise((resolve, reject: (reason: Error) => void) => {
 		GdkPixbuf.Pixbuf.new_from_stream_at_scale_async(
 			input,
 			PREVIEW_MAX_WIDTH,
@@ -123,27 +133,82 @@ async function createPreviewFile(image: Gio.File, preview: Gio.File, cancellable
 				}
 			},
 		);
-	}).finally(() => input.close(null));
+	});
+}
 
-	// replace() writes to a temporary file that is renamed on close, so a partial preview is never used
-	const output = await preview.replace_async(
-		null,
-		false,
-		Gio.FileCreateFlags.REPLACE_DESTINATION,
-		GLib.PRIORITY_DEFAULT,
-		cancellable,
-	);
-	await new Promise<void>((resolve, reject: (reason: Error) => void) => {
-		pixbuf.save_to_streamv_async(output, 'png', ['compression'], ['1'], cancellable, (_source, result) => {
+/**
+ * Loads an image and scales it down to the preview size. The image is loaded as an animation to decode it in a
+ * worker thread, since the async functions of GdkPixbuf.Pixbuf only read the stream asynchronously.
+ */
+async function loadPreview(input: Gio.InputStream, cancellable: Gio.Cancellable): Promise<GdkPixbuf.Pixbuf> {
+	const original = await new Promise<GdkPixbuf.Pixbuf>((resolve, reject: (reason: Error) => void) => {
+		GdkPixbuf.PixbufAnimation.new_from_stream_async(input, cancellable, (_source, result) => {
 			try {
-				GdkPixbuf.Pixbuf.save_to_stream_finish(result);
-				resolve();
+				resolve(GdkPixbuf.PixbufAnimation.new_from_stream_finish(result).get_static_image());
 			} catch (error) {
 				reject(error as Error);
 			}
 		});
 	});
-	await output.close_async(GLib.PRIORITY_DEFAULT, null);
+
+	const scale = Math.min(PREVIEW_MAX_WIDTH / original.width, PREVIEW_MAX_HEIGHT / original.height);
+	return original.scale_simple(
+		Math.max(1, Math.round(original.width * scale)),
+		Math.max(1, Math.round(original.height * scale)),
+		GdkPixbuf.InterpType.BILINEAR,
+	)!;
+}
+
+/**
+ * Creates a downscaled copy of an image. Decoding and encoding run in worker threads, since a large
+ * screenshot would block the shell for several hundred milliseconds.
+ * @param image The original image
+ * @param preview The file to save the downscaled copy to
+ * @param scalable Whether the image is a vector image
+ * @param cancellable The cancellable
+ */
+async function createPreviewFile(
+	image: Gio.File,
+	preview: Gio.File,
+	scalable: boolean,
+	cancellable: Gio.Cancellable,
+): Promise<void> {
+	const previewDir = preview.get_parent()!;
+	if (!previewDir.query_exists(null)) previewDir.make_directory_with_parents(null);
+
+	// Scale to the maximum width, keeping the aspect ratio unless the image is extremely tall
+	const input = await image.read_async(GLib.PRIORITY_DEFAULT, cancellable);
+	const load = scalable ? loadScalablePreview : loadPreview;
+	const pixbuf = await load(input, cancellable).finally(() => input.close(null));
+
+	// Save to a temporary file first, so a partial preview is never used. Gio.File.replace() only does this if the
+	// file already exists, and unlike Gio.File, GLib.rename() and GLib.unlink() do not wait for gvfsd-metadata.
+	const path = preview.get_path()!;
+	const tempPath = `${path}.${GLib.uuid_string_random()}.tmp`;
+	try {
+		const output = await Gio.File.new_for_path(tempPath).replace_async(
+			null,
+			false,
+			Gio.FileCreateFlags.REPLACE_DESTINATION,
+			GLib.PRIORITY_DEFAULT,
+			cancellable,
+		);
+		await new Promise<void>((resolve, reject: (reason: Error) => void) => {
+			pixbuf.save_to_streamv_async(output, 'png', ['compression'], ['1'], cancellable, (_source, result) => {
+				try {
+					GdkPixbuf.Pixbuf.save_to_stream_finish(result);
+					resolve();
+				} catch (error) {
+					reject(error as Error);
+				}
+			});
+		});
+		await output.close_async(GLib.PRIORITY_DEFAULT, null);
+		if (GLib.rename(tempPath, path) !== 0) throw new Error(`Failed to save preview ${path}`);
+	} catch (error) {
+		GLib.unlink(tempPath);
+		throw error;
+	}
 }
 
 @registerClass({
@@ -159,8 +224,9 @@ async function createPreviewFile(image: Gio.File, preview: Gio.File, cancellable
 })
 export class ImagePreview extends ContentPreview {
 	private _backgroundSize: BackgroundSize = BackgroundSize.Cover;
-	private readonly _ratio: number | null;
-	private readonly _effect?: Clutter.BrightnessContrastEffect;
+	private _ratio: number | null = null;
+	private _imageBox?: St.Widget | undefined;
+	private _effect?: Clutter.BrightnessContrastEffect | undefined;
 	private readonly _cancellable: Gio.Cancellable = new Gio.Cancellable();
 
 	constructor(ext: CopyousExtension, image: Gio.File) {
@@ -168,45 +234,60 @@ export class ImagePreview extends ContentPreview {
 
 		this.add_style_class_name('image-preview');
 
-		if (image.query_exists(null)) {
-			try {
-				const [width, height] = getImageSize(image);
-				this._ratio = height / width;
+		// The signal is also emitted when a parent is destroyed, unlike a call to destroy()
+		this.connect('destroy', () => this._cancellable.cancel());
 
-				const [previewFile, exists] = getPreviewFile(ext, image, width, height);
-				const imageBox = new St.Widget({
-					style_class: 'image-box',
-					x_align: Clutter.ActorAlign.FILL,
-					y_align: Clutter.ActorAlign.FILL,
-					x_expand: true,
-					y_expand: true,
-				});
-
-				const style = `background-image: url("${previewFile.get_uri()}");`;
-				if (exists) {
-					imageBox.style = style;
-				} else {
-					createPreviewFile(image, previewFile, this._cancellable)
-						.then(() => {
-							if (!this._cancellable.is_cancelled()) {
-								imageBox.style = style;
-							}
-						})
-						.catch((error: unknown) => {
-							if (!this._cancellable.is_cancelled()) ext.logger.error(error);
-						});
-				}
-				this.add_child(imageBox);
-
-				this._effect = new Clutter.BrightnessContrastEffect();
-				imageBox.add_effect(this._effect);
-				return;
-			} catch {
-				// Ignore
-			}
+		if (!image.query_exists(null)) {
+			this.showMissingImage(ext);
+			return;
 		}
 
-		this._ratio = null;
+		this._imageBox = new St.Widget({
+			style_class: 'image-box',
+			x_align: Clutter.ActorAlign.FILL,
+			y_align: Clutter.ActorAlign.FILL,
+			x_expand: true,
+			y_expand: true,
+		});
+		this.add_child(this._imageBox);
+
+		this._effect = new Clutter.BrightnessContrastEffect();
+		this._imageBox.add_effect(this._effect);
+
+		getImageSize(image, this._cancellable)
+			.then((size) => {
+				if (!this._cancellable.is_cancelled()) this.showImage(ext, image, size);
+			})
+			.catch(() => {
+				if (!this._cancellable.is_cancelled()) this.showMissingImage(ext);
+			});
+	}
+
+	private showImage(ext: CopyousExtension, image: Gio.File, { width, height, scalable }: ImageSize) {
+		this._ratio = height / width;
+		this.queue_relayout();
+
+		const [previewFile, exists] = getPreviewFile(ext, image, width, height);
+		const style = `background-image: url("${previewFile.get_uri()}");`;
+		if (exists) {
+			this._imageBox!.style = style;
+			return;
+		}
+
+		createPreviewFile(image, previewFile, scalable, this._cancellable)
+			.then(() => {
+				if (!this._cancellable.is_cancelled()) this._imageBox!.style = style;
+			})
+			.catch((error: unknown) => {
+				if (!this._cancellable.is_cancelled()) ext.logger.error(error);
+			});
+	}
+
+	private showMissingImage(ext: CopyousExtension) {
+		this._imageBox?.destroy();
+		this._imageBox = undefined;
+		this._effect = undefined;
+
 		this.add_style_class_name('missing-image');
 		this.add_child(
 			new St.Icon({
@@ -218,11 +299,6 @@ export class ImagePreview extends ContentPreview {
 				min_height: 0,
 			}),
 		);
-	}
-
-	override destroy() {
-		this._cancellable.cancel();
-		super.destroy();
 	}
 
 	get backgroundSize() {
